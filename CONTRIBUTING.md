@@ -119,7 +119,7 @@ npm install
 npm run start
 ```
 
-The UI development server runs on `http://localhost:4200` and proxies `/_admin` requests to `http://localhost:4000` via `proxy.conf.json`.
+The UI development server runs on `http://localhost:4200` and proxies `/api` requests to `http://localhost:4000` via `proxy.conf.json`.
 
 ---
 

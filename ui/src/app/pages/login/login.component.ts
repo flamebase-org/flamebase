@@ -131,7 +131,7 @@ export class LoginComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    this.http.post('/_admin/login', { username: this.username, password: this.password }).subscribe({
+    this.http.post('/api/login', { username: this.username, password: this.password }).subscribe({
       next: () => {
         this.loading.set(false);
         this.router.navigate(['/']);

@@ -72,6 +72,12 @@ pub struct GoogleOAuthConfig {
     pub client_secret: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PhoneAuthConfig {
+    pub phone_password_enabled: bool,
+    pub phone_otp_enabled: bool,
+}
+
 #[derive(Clone)]
 pub struct AuthStore {
     conn: Arc<Mutex<Connection>>,
@@ -220,6 +226,29 @@ impl AuthStore {
 
                 INSERT INTO schema_version (version, applied_at)
                 VALUES (3, datetime('now'));",
+            )?;
+        }
+
+        if version < 4 {
+            conn.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_app_phone
+                    ON users(app_id, phone_number) WHERE phone_number IS NOT NULL;
+
+                ALTER TABLE app_oauth_configs ADD COLUMN phone_password_enabled INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE app_oauth_configs ADD COLUMN phone_otp_enabled INTEGER NOT NULL DEFAULT 0;
+
+                CREATE TABLE IF NOT EXISTS phone_otp_sessions (
+                    session_info TEXT PRIMARY KEY,
+                    app_id TEXT NOT NULL,
+                    phone_number TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+
+                INSERT INTO schema_version (version, applied_at)
+                VALUES (4, datetime('now'));",
             )?;
         }
 
@@ -1090,6 +1119,350 @@ impl AuthStore {
         .map_err(|e| FirebaseError::internal(e.to_string()))?;
 
         Ok((user, true))
+    }
+
+    pub fn set_phone_auth_config(
+        &self,
+        app_id: &str,
+        phone_password_enabled: bool,
+        phone_otp_enabled: bool,
+    ) -> anyhow::Result<PhoneAuthConfig> {
+        let now = now_secs().to_string();
+        let conn = self.get_conn()?;
+        conn.execute(
+            "INSERT INTO app_oauth_configs (app_id, phone_password_enabled, phone_otp_enabled, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(app_id) DO UPDATE SET
+                phone_password_enabled = excluded.phone_password_enabled,
+                phone_otp_enabled = excluded.phone_otp_enabled,
+                updated_at = excluded.updated_at",
+            params![
+                app_id,
+                phone_password_enabled as i64,
+                phone_otp_enabled as i64,
+                now
+            ],
+        )?;
+        Ok(PhoneAuthConfig {
+            phone_password_enabled,
+            phone_otp_enabled,
+        })
+    }
+
+    pub fn get_phone_auth_config(&self, app_id: &str) -> anyhow::Result<PhoneAuthConfig> {
+        {
+            let conn = self.get_conn()?;
+            let found = conn
+                .query_row(
+                    "SELECT phone_password_enabled, phone_otp_enabled
+                     FROM app_oauth_configs WHERE app_id = ?1",
+                    params![app_id],
+                    |row| {
+                        Ok(PhoneAuthConfig {
+                            phone_password_enabled: row.get::<_, i64>(0)? != 0,
+                            phone_otp_enabled: row.get::<_, i64>(1)? != 0,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(cfg) = found {
+                return Ok(cfg);
+            }
+        }
+
+        if self.admin_db_path.exists() {
+            if let Ok(admin_conn) = Connection::open(&self.admin_db_path) {
+                let found = admin_conn
+                    .query_row(
+                        "SELECT phone_password_enabled, phone_otp_enabled
+                         FROM app_auth_providers WHERE app_id = ?1",
+                        params![app_id],
+                        |row| {
+                            Ok(PhoneAuthConfig {
+                                phone_password_enabled: row.get::<_, i64>(0)? != 0,
+                                phone_otp_enabled: row.get::<_, i64>(1)? != 0,
+                            })
+                        },
+                    )
+                    .optional()?;
+                if let Some(cfg) = found {
+                    return Ok(cfg);
+                }
+            }
+        }
+
+        Ok(PhoneAuthConfig::default())
+    }
+
+    pub fn get_user_by_phone_with_password(
+        &self,
+        app_id: &str,
+        phone: &str,
+    ) -> anyhow::Result<Option<(AuthUser, Option<String>)>> {
+        {
+            let conn = self.get_conn()?;
+            let found = conn
+                .query_row(
+                    "SELECT uid, app_id, email, email_verified, phone_number, display_name,
+                            photo_url, providers, disabled, valid_since, created_at, last_login_at, password_hash
+                     FROM users WHERE app_id = ?1 AND phone_number = ?2",
+                    params![app_id, phone],
+                    |row| {
+                        let providers_raw: String = row.get(7)?;
+                        let providers: Vec<String> =
+                            serde_json::from_str(&providers_raw).unwrap_or_default();
+                        let user = AuthUser {
+                            uid: row.get(0)?,
+                            app_id: row.get(1)?,
+                            email: row.get(2)?,
+                            email_verified: row.get::<_, i64>(3)? != 0,
+                            phone_number: row.get(4)?,
+                            display_name: row.get(5)?,
+                            photo_url: row.get(6)?,
+                            providers,
+                            disabled: row.get::<_, i64>(8)? != 0,
+                            valid_since: row.get(9)?,
+                            created_at: row.get(10)?,
+                            last_login_at: row.get(11)?,
+                        };
+                        let pw_hash: Option<String> = row.get(12)?;
+                        Ok((user, pw_hash))
+                    },
+                )
+                .optional()?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+
+        if self.admin_db_path.exists() {
+            if let Ok(admin_conn) = Connection::open(&self.admin_db_path) {
+                let found = admin_conn
+                    .query_row(
+                        "SELECT uid, app_id, email, phone, display_name, providers, disabled, created_at, last_sign_in_at, password_hash
+                         FROM app_users WHERE app_id = ?1 AND phone = ?2",
+                        params![app_id, phone],
+                        |row| {
+                            let providers_raw: String = row.get(5)?;
+                            let providers: Vec<String> =
+                                serde_json::from_str(&providers_raw).unwrap_or_default();
+                            let created_at: String = row.get(7)?;
+                            let user = AuthUser {
+                                uid: row.get(0)?,
+                                app_id: row.get(1)?,
+                                email: row.get(2)?,
+                                email_verified: false,
+                                phone_number: row.get(3)?,
+                                display_name: row.get(4)?,
+                                photo_url: None,
+                                providers,
+                                disabled: row.get::<_, i64>(6)? != 0,
+                                valid_since: created_at.clone(),
+                                created_at,
+                                last_login_at: row.get(8)?,
+                            };
+                            let pw_hash: Option<String> = row.get(9)?;
+                            Ok((user, pw_hash))
+                        },
+                    )
+                    .optional()?;
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    pub fn create_phone_user(
+        &self,
+        app_id: &str,
+        phone: &str,
+        password_hash: &str,
+        display_name: Option<&str>,
+    ) -> Result<AuthUser, FirebaseError> {
+        if self
+            .get_user_by_phone_with_password(app_id, phone)
+            .map_err(|e| FirebaseError::internal(e.to_string()))?
+            .is_some()
+        {
+            return Err(FirebaseError::phone_exists());
+        }
+
+        let mut rand_bytes = [0u8; 14];
+        OsRng.fill_bytes(&mut rand_bytes);
+        let uid = hex::encode(rand_bytes);
+        let now = now_secs().to_string();
+        let providers = vec!["phone".to_string()];
+        let providers_json = serde_json::to_string(&providers)
+            .map_err(|e| FirebaseError::internal(e.to_string()))?;
+        let display_name = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let conn = self
+            .get_conn()
+            .map_err(|e| FirebaseError::internal(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO users (
+                uid, app_id, email, email_verified, phone_number, display_name,
+                photo_url, providers, disabled, valid_since, created_at, last_login_at, password_hash
+             ) VALUES (?1, ?2, NULL, 0, ?3, ?4, NULL, ?5, 0, ?6, ?6, ?6, ?7)",
+            params![
+                uid,
+                app_id,
+                phone,
+                display_name,
+                providers_json,
+                now,
+                password_hash,
+            ],
+        )
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+        Ok(AuthUser {
+            uid,
+            app_id: app_id.to_string(),
+            email: None,
+            email_verified: false,
+            phone_number: Some(phone.to_string()),
+            display_name,
+            photo_url: None,
+            providers,
+            disabled: false,
+            valid_since: now.clone(),
+            created_at: now.clone(),
+            last_login_at: Some(now),
+        })
+    }
+
+    pub fn upsert_phone_otp_user(
+        &self,
+        app_id: &str,
+        phone: &str,
+    ) -> Result<(AuthUser, bool), FirebaseError> {
+        if let Some((mut user, _)) = self
+            .get_user_by_phone_with_password(app_id, phone)
+            .map_err(|e| FirebaseError::internal(e.to_string()))?
+        {
+            if user.disabled {
+                return Err(FirebaseError::user_disabled());
+            }
+            if !user.providers.iter().any(|p| p == "phone") {
+                user.providers.push("phone".to_string());
+            }
+            user.last_login_at = Some(now_secs().to_string());
+            self.upsert_user(&user)
+                .map_err(|e| FirebaseError::internal(e.to_string()))?;
+            return Ok((user, false));
+        }
+
+        let mut rand_bytes = [0u8; 14];
+        OsRng.fill_bytes(&mut rand_bytes);
+        let uid = hex::encode(rand_bytes);
+        let now = now_secs().to_string();
+
+        let user = AuthUser {
+            uid,
+            app_id: app_id.to_string(),
+            email: None,
+            email_verified: false,
+            phone_number: Some(phone.to_string()),
+            display_name: None,
+            photo_url: None,
+            providers: vec!["phone".to_string()],
+            disabled: false,
+            valid_since: now.clone(),
+            created_at: now.clone(),
+            last_login_at: Some(now),
+        };
+        self.upsert_user(&user)
+            .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+        Ok((user, true))
+    }
+
+    pub fn issue_phone_otp_session(
+        &self,
+        app_id: &str,
+        phone: &str,
+        ttl_secs: u64,
+    ) -> anyhow::Result<(String, String)> {
+        let mut sess_bytes = [0u8; 24];
+        OsRng.fill_bytes(&mut sess_bytes);
+        let session_info = hex::encode(sess_bytes);
+
+        let mut code_bytes = [0u8; 4];
+        OsRng.fill_bytes(&mut code_bytes);
+        let num = u32::from_be_bytes(code_bytes) % 1_000_000;
+        let code = format!("{:06}", num);
+        let code_hash = hash_token(&code);
+
+        let now = now_secs();
+        let expires_at = now + ttl_secs;
+
+        let conn = self.get_conn()?;
+        conn.execute(
+            "INSERT INTO phone_otp_sessions (session_info, app_id, phone_number, code_hash, used, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![
+                session_info,
+                app_id,
+                phone,
+                code_hash,
+                now.to_string(),
+                expires_at as i64,
+            ],
+        )?;
+
+        Ok((session_info, code))
+    }
+
+    pub fn verify_and_consume_phone_otp(
+        &self,
+        app_id: &str,
+        session_info: &str,
+        code: &str,
+    ) -> Result<String, FirebaseError> {
+        let conn = self
+            .get_conn()
+            .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+        let row = conn
+            .query_row(
+                "SELECT phone_number, code_hash, used, expires_at
+                 FROM phone_otp_sessions WHERE app_id = ?1 AND session_info = ?2",
+                params![app_id, session_info],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? != 0,
+                        row.get::<_, i64>(3)? as u64,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| FirebaseError::internal(e.to_string()))?
+            .ok_or_else(FirebaseError::invalid_code)?;
+
+        let (phone_number, expected_hash, used, expires_at) = row;
+        if used || expires_at <= now_secs() {
+            return Err(FirebaseError::session_expired());
+        }
+        if hash_token(code.trim()) != expected_hash {
+            return Err(FirebaseError::invalid_code());
+        }
+
+        conn.execute(
+            "UPDATE phone_otp_sessions SET used = 1 WHERE session_info = ?1",
+            params![session_info],
+        )
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+        Ok(phone_number)
     }
 }
 

@@ -440,11 +440,11 @@ export class AppWorkspaceComponent implements OnInit {
   private loadApp(projectId: string) {
     this.loading.set(true);
     this.error.set('');
-    this.http.get<AppRecord>(`/_admin/apps/${encodeURIComponent(projectId)}`).subscribe({
+    this.http.get<AppRecord>(`/api/apps/${encodeURIComponent(projectId)}`).subscribe({
       next: (app) => {
         this.app.set(app);
         this.loading.set(false);
-        this.http.get<AppSecrets>(`/_admin/apps/${encodeURIComponent(projectId)}/secrets`).subscribe({
+        this.http.get<AppSecrets>(`/api/apps/${encodeURIComponent(projectId)}/secrets`).subscribe({
           next: (sec) => this.secrets.set(sec),
         });
       },

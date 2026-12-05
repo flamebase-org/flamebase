@@ -1110,6 +1110,315 @@ pub async fn oauth_google_callback(
     .into_response())
 }
 
+const PHONE_OTP_TTL_SECS: u64 = 300;
+
+fn validate_e164_phone(raw: &str) -> Result<String, FirebaseError> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
+        .collect();
+    if cleaned.is_empty() {
+        return Err(FirebaseError::missing_phone_number());
+    }
+    let Some(rest) = cleaned.strip_prefix('+') else {
+        return Err(FirebaseError::invalid_phone_number());
+    };
+    if !(7..=15).contains(&rest.len())
+        || !rest.chars().all(|c| c.is_ascii_digit())
+        || rest.starts_with('0')
+    {
+        return Err(FirebaseError::invalid_phone_number());
+    }
+    Ok(cleaned)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUpWithPhoneRequest {
+    pub phone_number: Option<String>,
+    pub password: Option<String>,
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub return_secure_token: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUpWithPhoneResponse {
+    pub kind: &'static str,
+    pub id_token: String,
+    pub refresh_token: String,
+    pub expires_in: String,
+    pub local_id: String,
+    pub phone_number: String,
+}
+
+pub async fn accounts_sign_up_with_phone(
+    State(state): State<AuthState>,
+    Query(query): Query<ApiKeyQuery>,
+    Json(payload): Json<SignUpWithPhoneRequest>,
+) -> Result<Json<SignUpWithPhoneResponse>, FirebaseError> {
+    let app = resolve_app_from_query(&state, &query)?;
+    let phone_cfg = state
+        .store
+        .get_phone_auth_config(&app.app_id)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    if !phone_cfg.phone_password_enabled {
+        return Err(FirebaseError::operation_not_allowed());
+    }
+
+    let phone = validate_e164_phone(payload.phone_number.as_deref().unwrap_or(""))?;
+    let password = payload.password.as_deref().unwrap_or("");
+    validate_password(password)?;
+
+    let password_hash =
+        AuthStore::hash_password(password).map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+    let user = state.store.create_phone_user(
+        &app.app_id,
+        &phone,
+        &password_hash,
+        payload.display_name.as_deref(),
+    )?;
+
+    let id_token = state
+        .jwt
+        .issue_id_token(&app.project_id, &user, "phone", ID_TOKEN_TTL_SECS)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    let refresh_token = state
+        .store
+        .issue_refresh_token(
+            &app.app_id,
+            &app.project_id,
+            &user.uid,
+            "phone",
+            REFRESH_TOKEN_TTL_SECS,
+        )
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+    let _ = payload.return_secure_token;
+
+    Ok(Json(SignUpWithPhoneResponse {
+        kind: "identitytoolkit#SignupNewUserResponse",
+        id_token,
+        refresh_token,
+        expires_in: ID_TOKEN_TTL_SECS.to_string(),
+        local_id: user.uid,
+        phone_number: phone,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInWithPhonePasswordRequest {
+    pub phone_number: Option<String>,
+    pub password: Option<String>,
+    #[serde(default)]
+    pub return_secure_token: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInWithPhonePasswordResponse {
+    pub kind: &'static str,
+    pub local_id: String,
+    pub phone_number: String,
+    pub display_name: String,
+    pub id_token: String,
+    pub registered: bool,
+    pub refresh_token: String,
+    pub expires_in: String,
+}
+
+pub async fn accounts_sign_in_with_phone_password(
+    State(state): State<AuthState>,
+    Query(query): Query<ApiKeyQuery>,
+    Json(payload): Json<SignInWithPhonePasswordRequest>,
+) -> Result<Json<SignInWithPhonePasswordResponse>, FirebaseError> {
+    let app = resolve_app_from_query(&state, &query)?;
+    let phone_cfg = state
+        .store
+        .get_phone_auth_config(&app.app_id)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    if !phone_cfg.phone_password_enabled {
+        return Err(FirebaseError::operation_not_allowed());
+    }
+
+    let phone = validate_e164_phone(payload.phone_number.as_deref().unwrap_or(""))?;
+    let password = payload.password.as_deref().unwrap_or("");
+    if password.is_empty() {
+        return Err(FirebaseError::missing_password());
+    }
+
+    let (user, pw_hash) = state
+        .store
+        .get_user_by_phone_with_password(&app.app_id, &phone)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?
+        .ok_or_else(FirebaseError::phone_not_found)?;
+
+    if user.disabled {
+        return Err(FirebaseError::user_disabled());
+    }
+
+    let Some(hash) = pw_hash else {
+        return Err(FirebaseError::invalid_password());
+    };
+    if !AuthStore::verify_password(password, &hash) {
+        return Err(FirebaseError::invalid_password());
+    }
+
+    let _ = state.store.touch_last_login(&app.app_id, &user.uid);
+
+    let id_token = state
+        .jwt
+        .issue_id_token(&app.project_id, &user, "phone", ID_TOKEN_TTL_SECS)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    let refresh_token = state
+        .store
+        .issue_refresh_token(
+            &app.app_id,
+            &app.project_id,
+            &user.uid,
+            "phone",
+            REFRESH_TOKEN_TTL_SECS,
+        )
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+    let _ = payload.return_secure_token;
+
+    Ok(Json(SignInWithPhonePasswordResponse {
+        kind: "identitytoolkit#VerifyPasswordResponse",
+        local_id: user.uid,
+        phone_number: user.phone_number.unwrap_or(phone),
+        display_name: user.display_name.unwrap_or_default(),
+        id_token,
+        registered: true,
+        refresh_token,
+        expires_in: ID_TOKEN_TTL_SECS.to_string(),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendVerificationCodeRequest {
+    pub phone_number: Option<String>,
+    pub recaptcha_token: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendVerificationCodeResponse {
+    pub session_info: String,
+}
+
+pub async fn accounts_send_verification_code(
+    State(state): State<AuthState>,
+    Query(query): Query<ApiKeyQuery>,
+    Json(payload): Json<SendVerificationCodeRequest>,
+) -> Result<Json<SendVerificationCodeResponse>, FirebaseError> {
+    let app = resolve_app_from_query(&state, &query)?;
+    let phone_cfg = state
+        .store
+        .get_phone_auth_config(&app.app_id)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    if !phone_cfg.phone_otp_enabled {
+        return Err(FirebaseError::operation_not_allowed());
+    }
+
+    let _ = &payload.recaptcha_token;
+    let phone = validate_e164_phone(payload.phone_number.as_deref().unwrap_or(""))?;
+    let (session_info, otp_code) = state
+        .store
+        .issue_phone_otp_session(&app.app_id, &phone, PHONE_OTP_TTL_SECS)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+    tracing::info!(
+        project_id = %app.project_id,
+        phone_number = %phone,
+        otp_code = %otp_code,
+        "Generated phone OTP verification code (dev mode)"
+    );
+
+    Ok(Json(SendVerificationCodeResponse { session_info }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInWithPhoneNumberRequest {
+    pub session_info: Option<String>,
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInWithPhoneNumberResponse {
+    pub id_token: String,
+    pub refresh_token: String,
+    pub expires_in: String,
+    pub local_id: String,
+    pub phone_number: String,
+    pub is_new_user: bool,
+}
+
+pub async fn accounts_sign_in_with_phone_number(
+    State(state): State<AuthState>,
+    Query(query): Query<ApiKeyQuery>,
+    Json(payload): Json<SignInWithPhoneNumberRequest>,
+) -> Result<Json<SignInWithPhoneNumberResponse>, FirebaseError> {
+    let app = resolve_app_from_query(&state, &query)?;
+    let phone_cfg = state
+        .store
+        .get_phone_auth_config(&app.app_id)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    if !phone_cfg.phone_otp_enabled {
+        return Err(FirebaseError::operation_not_allowed());
+    }
+
+    let session_info = payload
+        .session_info
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(FirebaseError::missing_session_info)?;
+    let code = payload
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(FirebaseError::missing_code)?;
+
+    let phone = state
+        .store
+        .verify_and_consume_phone_otp(&app.app_id, session_info, code)?;
+
+    let (user, is_new_user) = state.store.upsert_phone_otp_user(&app.app_id, &phone)?;
+
+    let id_token = state
+        .jwt
+        .issue_id_token(&app.project_id, &user, "phone", ID_TOKEN_TTL_SECS)
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+    let refresh_token = state
+        .store
+        .issue_refresh_token(
+            &app.app_id,
+            &app.project_id,
+            &user.uid,
+            "phone",
+            REFRESH_TOKEN_TTL_SECS,
+        )
+        .map_err(|e| FirebaseError::internal(e.to_string()))?;
+
+    Ok(Json(SignInWithPhoneNumberResponse {
+        id_token,
+        refresh_token,
+        expires_in: ID_TOKEN_TTL_SECS.to_string(),
+        local_id: user.uid,
+        phone_number: phone,
+        is_new_user,
+    }))
+}
+
 pub async fn v1_dispatch(
     State(state): State<AuthState>,
     Path(action): Path<String>,
@@ -1118,6 +1427,42 @@ pub async fn v1_dispatch(
     body: Bytes,
 ) -> Result<Response, FirebaseError> {
     match action.as_str() {
+        "accounts:signUpWithPhone" => {
+            let payload: SignUpWithPhoneRequest = serde_json::from_slice(&body)
+                .map_err(|_| FirebaseError::bad_request("INVALID_JSON"))?;
+            Ok(
+                accounts_sign_up_with_phone(State(state), Query(query), Json(payload))
+                    .await?
+                    .into_response(),
+            )
+        }
+        "accounts:signInWithPhonePassword" => {
+            let payload: SignInWithPhonePasswordRequest = serde_json::from_slice(&body)
+                .map_err(|_| FirebaseError::bad_request("INVALID_JSON"))?;
+            Ok(
+                accounts_sign_in_with_phone_password(State(state), Query(query), Json(payload))
+                    .await?
+                    .into_response(),
+            )
+        }
+        "accounts:sendVerificationCode" => {
+            let payload: SendVerificationCodeRequest = serde_json::from_slice(&body)
+                .map_err(|_| FirebaseError::bad_request("INVALID_JSON"))?;
+            Ok(
+                accounts_send_verification_code(State(state), Query(query), Json(payload))
+                    .await?
+                    .into_response(),
+            )
+        }
+        "accounts:signInWithPhoneNumber" => {
+            let payload: SignInWithPhoneNumberRequest = serde_json::from_slice(&body)
+                .map_err(|_| FirebaseError::bad_request("INVALID_JSON"))?;
+            Ok(
+                accounts_sign_in_with_phone_number(State(state), Query(query), Json(payload))
+                    .await?
+                    .into_response(),
+            )
+        }
         "accounts:createAuthUri" => {
             let payload: CreateAuthUriRequest = serde_json::from_slice(&body)
                 .map_err(|_| FirebaseError::bad_request("INVALID_JSON"))?;

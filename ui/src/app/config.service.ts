@@ -21,7 +21,7 @@ export class ConfigService {
   private currentConfig: AdminConfig | null = null;
 
   loadConfig(): Observable<AdminConfig> {
-    return this.http.get<AdminConfig>('/_admin/config').pipe(
+    return this.http.get<AdminConfig>('/api/config').pipe(
       tap((cfg) => {
         this.currentConfig = cfg;
       })

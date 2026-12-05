@@ -15,7 +15,7 @@ export const authGuard: CanActivateFn = () => {
         router.navigate(['/no-admin']);
         return of(false);
       }
-      return http.get('/_admin/me').pipe(
+      return http.get('/api/me').pipe(
         map(() => true),
         catchError(() => {
           router.navigate(['/login']);

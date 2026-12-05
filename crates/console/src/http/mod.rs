@@ -27,27 +27,27 @@ pub struct AppState {
 pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/_admin/config", get(config::get_admin_config))
-        .route("/_admin/login", post(login::admin_login))
-        .route("/_admin/logout", post(login::admin_logout))
-        .route("/_admin/me", get(login::admin_me))
-        .route("/_admin/apps", get(apps::list_apps).post(apps::create_app))
-        .route("/_admin/apps/:id", get(apps::get_app))
-        .route("/_admin/apps/:id/secrets", get(apps::get_app_secrets))
+        .route("/api/config", get(config::get_admin_config))
+        .route("/api/login", post(login::admin_login))
+        .route("/api/logout", post(login::admin_logout))
+        .route("/api/me", get(login::admin_me))
+        .route("/api/apps", get(apps::list_apps).post(apps::create_app))
+        .route("/api/apps/:id", get(apps::get_app))
+        .route("/api/apps/:id/secrets", get(apps::get_app_secrets))
         .route(
-            "/_admin/apps/:id/auth/providers",
+            "/api/apps/:id/auth/providers",
             get(auth_admin::get_providers).put(auth_admin::update_providers),
         )
         .route(
-            "/_admin/apps/:id/auth/users",
+            "/api/apps/:id/auth/users",
             get(auth_admin::list_users).post(auth_admin::create_user),
         )
         .route(
-            "/_admin/apps/:id/auth/users/:uid",
+            "/api/apps/:id/auth/users/:uid",
             patch(auth_admin::update_user).delete(auth_admin::delete_user),
         )
         .route(
-            "/_admin/apps/:id/auth/users/:uid/reset-password",
+            "/api/apps/:id/auth/users/:uid/reset-password",
             post(auth_admin::reset_user_password),
         )
         .fallback(static_or_spa_handler)
@@ -69,7 +69,6 @@ pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 
 async fn static_or_spa_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-
     let target_file = if path.is_empty() { "index.html" } else { path };
 
     if let Some(file) = Asset::get(target_file) {

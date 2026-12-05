@@ -124,6 +124,38 @@ impl FirebaseError {
         )
     }
 
+    pub fn invalid_phone_number() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "INVALID_PHONE_NUMBER", "invalid")
+    }
+
+    pub fn missing_phone_number() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "MISSING_PHONE_NUMBER", "invalid")
+    }
+
+    pub fn phone_exists() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "PHONE_EXISTS", "invalid")
+    }
+
+    pub fn phone_not_found() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "PHONE_NOT_FOUND", "invalid")
+    }
+
+    pub fn invalid_code() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "INVALID_CODE", "invalid")
+    }
+
+    pub fn session_expired() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "SESSION_EXPIRED", "invalid")
+    }
+
+    pub fn missing_session_info() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "MISSING_SESSION_INFO", "invalid")
+    }
+
+    pub fn missing_code() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "MISSING_CODE", "invalid")
+    }
+
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message, "invalid")
     }

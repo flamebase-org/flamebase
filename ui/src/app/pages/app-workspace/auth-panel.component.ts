@@ -896,7 +896,7 @@ export class AuthPanelComponent {
     }
 
     this.http
-      .get<PaginatedAppUsers>(`/_admin/apps/${encodeURIComponent(pid)}/auth/users`, { params })
+      .get<PaginatedAppUsers>(`/api/apps/${encodeURIComponent(pid)}/auth/users`, { params })
       .subscribe({
         next: (res) => {
           this.users.set(res.users);
@@ -918,7 +918,7 @@ export class AuthPanelComponent {
     this.providersSaved.set(false);
 
     this.http
-      .get<AuthProvidersConfig>(`/_admin/apps/${encodeURIComponent(pid)}/auth/providers`)
+      .get<AuthProvidersConfig>(`/api/apps/${encodeURIComponent(pid)}/auth/providers`)
       .subscribe({
         next: (cfg) => {
           this.providersForm = { ...cfg };
@@ -940,7 +940,7 @@ export class AuthPanelComponent {
 
     this.http
       .put<AuthProvidersConfig>(
-        `/_admin/apps/${encodeURIComponent(pid)}/auth/providers`,
+        `/api/apps/${encodeURIComponent(pid)}/auth/providers`,
         this.providersForm,
       )
       .subscribe({
@@ -1021,7 +1021,7 @@ export class AuthPanelComponent {
           };
 
     this.http
-      .post<AppUserRecord>(`/_admin/apps/${encodeURIComponent(pid)}/auth/users`, payload)
+      .post<AppUserRecord>(`/api/apps/${encodeURIComponent(pid)}/auth/users`, payload)
       .subscribe({
         next: () => {
           this.modalSubmitting.set(false);
@@ -1041,7 +1041,7 @@ export class AuthPanelComponent {
     if (!pid) return;
     this.http
       .patch<AppUserRecord>(
-        `/_admin/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(user.uid)}`,
+        `/api/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(user.uid)}`,
         { disabled: !user.disabled },
       )
       .subscribe({
@@ -1070,7 +1070,7 @@ export class AuthPanelComponent {
 
     this.http
       .post(
-        `/_admin/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(target.uid)}/reset-password`,
+        `/api/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(target.uid)}/reset-password`,
         { password: this.resetPasswordValue },
       )
       .subscribe({
@@ -1099,7 +1099,7 @@ export class AuthPanelComponent {
 
     this.http
       .delete(
-        `/_admin/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(target.uid)}`,
+        `/api/apps/${encodeURIComponent(pid)}/auth/users/${encodeURIComponent(target.uid)}`,
       )
       .subscribe({
         next: () => {

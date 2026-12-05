@@ -314,7 +314,7 @@ export class HomeComponent implements OnInit {
   createError = signal('');
 
   ngOnInit() {
-    this.http.get<AdminUser>('/_admin/me').subscribe({
+    this.http.get<AdminUser>('/api/me').subscribe({
       next: (user) => {
         this.currentUser.set(user);
         this.loadApps();
@@ -325,7 +325,7 @@ export class HomeComponent implements OnInit {
 
   loadApps() {
     this.loadingApps.set(true);
-    this.http.get<{ apps: AppRecord[] }>('/_admin/apps').subscribe({
+    this.http.get<{ apps: AppRecord[] }>('/api/apps').subscribe({
       next: (res) => {
         this.apps.set(res.apps);
         this.loadingApps.set(false);
@@ -350,7 +350,7 @@ export class HomeComponent implements OnInit {
     this.createError.set('');
 
     this.http
-      .post<AppRecord>('/_admin/apps', {
+      .post<AppRecord>('/api/apps', {
         name: this.newAppName.trim(),
         project_id: this.newProjectId.trim() || null,
       })
@@ -400,7 +400,7 @@ export class HomeComponent implements OnInit {
   }
 
   logout() {
-    this.http.post('/_admin/logout', {}).subscribe({
+    this.http.post('/api/logout', {}).subscribe({
       next: () => this.router.navigate(['/login']),
       error: () => this.router.navigate(['/login']),
     });
